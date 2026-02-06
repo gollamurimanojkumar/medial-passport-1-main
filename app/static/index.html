@@ -1,0 +1,377 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Digital Medical Passport</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --card: #fff;
+    --ink: #162033;
+    --muted: #5a667a;
+    --accent: #2d7ff9;
+    --border: #e3e7ef;
+    --pill: #eef3ff;
+  }
+  * { box-sizing: border-box; }
+  body { font-family: "Inter", "IBM Plex Sans", system-ui, -apple-system, sans-serif; margin: 0; background: var(--bg); color: var(--ink); }
+  header { padding: 18px 24px; border-bottom: 1px solid var(--border); background: #fff; position: sticky; top: 0; z-index: 10; }
+  h1 { margin: 0 0 6px; font-size: 22px; }
+  .sub { color: var(--muted); font-size: 14px; }
+  main { padding: 18px 24px 32px; }
+  input, button, select { font-size: 14px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #fff; color: var(--ink); }
+  button { cursor: pointer; border: none; background: var(--ink); color: #fff; font-weight: 600; }
+  button.secondary { background: #fff; color: var(--ink); border: 1px solid var(--border); }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; box-shadow: 0 6px 16px rgba(18, 38, 63, 0.04); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .section-title { margin: 18px 0 10px; font-size: 16px; font-weight: 700; }
+  .pill { display: inline-flex; padding: 3px 8px; border-radius: 999px; background: var(--pill); color: var(--accent); font-weight: 600; font-size: 12px; margin-left: 6px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  th { color: var(--muted); font-weight: 600; }
+  .status { margin: 10px 0; color: var(--muted); font-size: 13px; }
+  .json-toggle { margin-top: 6px; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 10px; overflow: auto; font-size: 12px; }
+  .tag { display: inline-block; padding: 2px 7px; border-radius: 6px; background: var(--pill); color: var(--ink); font-size: 12px; margin-right: 4px; }
+  .timeline { border-left: 2px solid var(--border); padding-left: 12px; }
+  .timeline-item { margin-bottom: 10px; position: relative; padding-left: 6px; }
+  .timeline-item::before { content: ""; position: absolute; left: -14px; top: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+</style>
+
+<header>
+  <h1>Digital Medical Passport</h1>
+  <div class="sub">Encrypted FHIR passport with signed exports/imports</div>
+</header>
+
+<main>
+  <div id="login-screen" class="card" style="max-width:720px; margin:0 auto 18px;">
+    <h2 style="margin:0 0 8px;">Sign in</h2>
+    <div class="muted" style="margin-bottom:12px;">Use dev credentials or Keycloak (if configured).</div>
+    <div class="row">
+      <button id="kc" onclick="location.href='/login'">Login via Keycloak</button>
+      <span class="muted">or</span>
+      <input id="u" placeholder="username" value="clinician" />
+      <input id="p" placeholder="password" value="pass" type="password" />
+      <button onclick="devLogin()">Dev login</button>
+    </div>
+    <div class="status" id="login-status"></div>
+  </div>
+
+  <div id="app-screen" style="display:none;">
+    <div class="row">
+      <button onclick="devLogout()">Logout</button>
+      <button class="secondary" onclick="whoami()">Who am I?</button>
+    </div>
+
+    <div class="row">
+      <button onclick="loadPatients()">Refresh Patients</button>
+      <select id="pid"></select>
+      <input id="types" placeholder="Types filter (e.g., Patient,Immunization)" style="width:260px" />
+      <button onclick="view()">Load Passport</button>
+      <button onclick="exportBundle()">Export (encrypted)</button>
+      <input type="file" id="file" />
+      <button onclick="importBundle()">Import (encrypted)</button>
+    </div>
+
+    <div class="status" id="status"></div>
+    <div id="report"></div>
+    <div class="json-toggle">
+      <button class="secondary" onclick="toggleJson()">Show raw JSON</button>
+      <div id="json" style="display:none;"><pre id="out"></pre></div>
+    </div>
+  </div>
+</main>
+
+<script>
+//  helper function to attach Authorization header if a dev token exists
+function apiFetch(url, options = {}) {
+  const opts = { credentials: 'same-origin', ...options };
+  const token = localStorage.getItem('access_token');
+  if (token) {
+    opts.headers = { ...(opts.headers || {}), Authorization: `Bearer ${token}` };
+  }
+  return fetch(url, opts);
+}
+
+const out = document.getElementById('out');
+const sel = document.getElementById('pid');
+const statusEl = document.getElementById('status');
+const reportEl = document.getElementById('report');
+const jsonWrap = document.getElementById('json');
+const loginScreen = document.getElementById('login-screen');
+const appScreen = document.getElementById('app-screen');
+const loginStatus = document.getElementById('login-status');
+
+async function devLogin(){
+  const username = document.getElementById('u').value;
+  const password = document.getElementById('p').value;
+  const r = await apiFetch('/dev/login', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({username, password})
+  });
+  const t = await r.text();
+  try {
+    const js = JSON.parse(t);
+    if (r.ok && js.access_token) {
+      localStorage.setItem('access_token', js.access_token); // for Authorization header
+      loginStatus.textContent = 'Logged in (dev).';
+      setAuthState(true);
+    } else {
+      loginStatus.textContent = 'Login failed: ' + t;
+    }
+  } catch {
+    loginStatus.textContent = 'Login failed: ' + t;
+  }
+}
+
+async function devLogout(){
+  localStorage.removeItem('access_token');
+  const r = await apiFetch('/dev/logout', {method:'POST'});
+  statusEl.textContent = r.ok ? 'Logged out.' : await r.text();
+  setAuthState(false);
+}
+
+async function whoami(){
+  const r = await apiFetch('/whoami');
+  if(r.ok){
+    statusEl.textContent = 'Authenticated: ' + JSON.stringify(await r.json());
+    setAuthState(true);
+  } else {
+    statusEl.textContent = 'Not authenticated';
+    setAuthState(false);
+  }
+}
+
+async function loadPatients(){
+  const r = await apiFetch('/api/patients');
+  if(!r.ok){ out.textContent = 'Failed: ' + r.status + ' ' + await r.text(); return; }
+  const data = await r.json();
+  sel.innerHTML = '';
+  if (!data.patients || data.patients.length === 0) {
+    const o = document.createElement('option'); o.value = ''; o.textContent = '— none loaded —';
+    sel.appendChild(o);
+    out.textContent = 'No patients found. Run: python -m app.data.import_loader';
+    return;
+  }
+  data.patients.forEach(id=>{
+    const o = document.createElement('option'); o.value = id; o.textContent = id; sel.appendChild(o);
+  });
+  statusEl.textContent = 'Loaded ' + data.patients.length + ' patients.';
+}
+
+function getSelectedPid(){
+  const pid = sel.value;
+  if (!pid) { alert('Select a patient first'); throw new Error('no pid'); }
+  return pid;
+}
+
+async function view(){
+  let pid; try { pid = getSelectedPid(); } catch { return; }
+  const types = document.getElementById('types').value.trim();
+  const url = types ? `/api/patients/${encodeURIComponent(pid)}/data?types=${encodeURIComponent(types)}`
+                    : `/api/patients/${encodeURIComponent(pid)}/data`;
+  const r = await apiFetch(url);
+  if(!r.ok){ statusEl.textContent = 'Error ' + r.status + ': ' + await r.text(); return; }
+  const bundle = await r.json();
+  renderReport(bundle);
+}
+
+async function exportBundle(){
+  let pid; try { pid = getSelectedPid(); } catch { return; }
+  const r = await apiFetch(`/api/patients/${encodeURIComponent(pid)}/export`);
+  if(!r.ok){ out.textContent = 'Export failed: ' + r.status; return; }
+  const blob = await r.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `medical-passport-${pid}.jwe`;
+  a.click();
+  statusEl.textContent = 'Exported.';
+}
+
+async function importBundle(){
+  let pid; try { pid = getSelectedPid(); } catch { return; }
+  const f = document.getElementById('file').files[0];
+  if(!f){ alert('Choose a file'); return; }
+  const fd = new FormData(); fd.append('file', f);
+  const r = await apiFetch(`/api/patients/${encodeURIComponent(pid)}/import`, {
+    method:'POST', body: fd
+  });
+  statusEl.textContent = r.ok ? 'Import succeeded.' : 'Import failed: ' + r.status + ': ' + await r.text();
+}
+
+// On load shows who we are & fetch patients options only
+whoami().then(loadPatients);
+
+function setAuthState(authed){
+  if(authed){
+    loginScreen.style.display = 'none';
+    appScreen.style.display = 'block';
+  } else {
+    appScreen.style.display = 'none';
+    loginScreen.style.display = 'block';
+  }
+}
+
+function toggleJson(){
+  const visible = jsonWrap.style.display !== 'none';
+  jsonWrap.style.display = visible ? 'none' : 'block';
+}
+
+function renderReport(bundle){
+  jsonWrap.querySelector('#out').textContent = JSON.stringify(bundle, null, 2);
+  statusEl.textContent = 'Passport loaded.';
+  reportEl.innerHTML = '';
+  const grouped = groupBundle(bundle);
+  renderHeader(grouped.patient);
+  renderSections(grouped);
+}
+
+function groupBundle(bundle){
+  const grouped = { patient: {}, meds: [], allergies: [], immunizations: [], encounters: [], labs: [], vitals: [], other: [] };
+  for(const entry of bundle.entry || []){
+    const res = entry.resource || {};
+    switch(res.resourceType){
+      case 'Patient': grouped.patient = res; break;
+      case 'MedicationStatement':
+      case 'MedicationRequest': grouped.meds.push(res); break;
+      case 'AllergyIntolerance': grouped.allergies.push(res); break;
+      case 'Immunization': grouped.immunizations.push(res); break;
+      case 'Encounter': grouped.encounters.push(res); break;
+      case 'Observation':
+        if(isVital(res)) grouped.vitals.push(res);
+        else grouped.labs.push(res);
+        break;
+      default: grouped.other.push(res);
+    }
+  }
+  return grouped;
+}
+
+function isVital(obs){
+  const text = (obs.code && obs.code.text || '').toLowerCase();
+  return ['blood pressure','heart rate','pulse','respiratory','temperature','spo2','oxygen','weight','height'].some(k=>text.includes(k));
+}
+
+function renderHeader(patient){
+  const name = formatName(patient);
+  const dob = patient?.birthDate || '—';
+  const sex = patient?.gender || '—';
+  const id = patient?.id || '—';
+  const div = document.createElement('div');
+  div.className = 'card';
+  div.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+      <div>
+        <div style="font-size:18px; font-weight:700;">${name}</div>
+        <div class="muted">ID: ${id}</div>
+      </div>
+      <div style="text-align:right;">
+        <div class="muted">DOB: ${dob}</div>
+        <div class="muted">Sex: ${sex}</div>
+      </div>
+    </div>
+  `;
+  reportEl.appendChild(div);
+}
+
+function renderSections(grouped){
+  renderCards('Medications', grouped.meds, renderMedRow);
+  renderCards('Allergies', grouped.allergies, renderAllergyRow);
+  renderCards('Immunizations', grouped.immunizations, renderImmunizationRow);
+  renderTimeline('Encounters', grouped.encounters);
+  renderTable('Labs', grouped.labs, ['Test','Value','Date'], renderLabRow);
+  renderTable('Vitals', grouped.vitals, ['Measurement','Value','Date'], renderVitalRow);
+  if(grouped.other.length){
+    renderCards('Other', grouped.other, r => `<div><strong>${r.resourceType}</strong> ${r.id || ''}</div>`);
+  }
+}
+
+function renderCards(title, list, renderer){
+  const section = document.createElement('section');
+  section.innerHTML = `<div class="section-title">${title} <span class="pill">${list.length}</span></div>`;
+  const grid = document.createElement('div'); grid.className = 'grid';
+  if(!list.length){ grid.innerHTML = `<div class="muted">No ${title.toLowerCase()} found.</div>`; }
+  list.forEach(item=>{
+    const card = document.createElement('div'); card.className = 'card'; card.innerHTML = renderer(item);
+    grid.appendChild(card);
+  });
+  section.appendChild(grid);
+  reportEl.appendChild(section);
+}
+
+function renderTable(title, list, headers, rowRenderer){
+  const section = document.createElement('section');
+  section.innerHTML = `<div class="section-title">${title} <span class="pill">${list.length}</span></div>`;
+  if(!list.length){ section.innerHTML += `<div class="muted">No ${title.toLowerCase()} found.</div>`; reportEl.appendChild(section); return; }
+  const card = document.createElement('div'); card.className = 'card';
+  const rows = list.map(rowRenderer).join('');
+  card.innerHTML = `<table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>`;
+  section.appendChild(card);
+  reportEl.appendChild(section);
+}
+
+function renderTimeline(title, list){
+  const section = document.createElement('section');
+  section.innerHTML = `<div class="section-title">${title} <span class="pill">${list.length}</span></div>`;
+  if(!list.length){ section.innerHTML += `<div class="muted">No ${title.toLowerCase()} found.</div>`; reportEl.appendChild(section); return; }
+  const card = document.createElement('div'); card.className = 'card';
+  const container = document.createElement('div'); container.className = 'timeline';
+  list.sort((a,b)=> (a.period?.start || a.started || '') < (b.period?.start || b.started || '') ? 1 : -1);
+  list.forEach(enc=>{
+    const date = enc.period?.start || enc.started || enc.meta?.lastUpdated || '—';
+    const type = enc.type?.[0]?.text || enc.class?.code || 'Encounter';
+    const loc = enc.serviceProvider?.display || enc.location?.[0]?.location?.display || '';
+    const status = enc.status ? `<span class="tag">${enc.status}</span>` : '';
+    const div = document.createElement('div'); div.className = 'timeline-item';
+    div.innerHTML = `<div><strong>${type}</strong> ${status}</div><div class="muted">${date} ${loc}</div>`;
+    container.appendChild(div);
+  });
+  card.appendChild(container);
+  section.appendChild(card);
+  reportEl.appendChild(section);
+}
+
+// ---- Row renderers ----
+function renderMedRow(m){
+  const name = m.medicationCodeableConcept?.text || 'Medication';
+  const status = m.status ? `<span class="tag">${m.status}</span>` : '';
+  const when = m.effectiveDateTime || m.authoredOn || '';
+  return `<div style="display:flex; justify-content:space-between; gap:10px;"><div><strong>${name}</strong> ${status}<div class="muted">${m.dosageInstruction?.[0]?.text || ''}</div></div><div class="muted">${when}</div></div>`;
+}
+
+function renderAllergyRow(a){
+  const name = a.code?.text || 'Allergy';
+  const severity = a.criticality ? `<span class="tag">${a.criticality}</span>` : '';
+  const reaction = a.reaction?.[0]?.manifestation?.[0]?.text || '';
+  return `<div><strong>${name}</strong> ${severity}<div class="muted">${reaction}</div></div>`;
+}
+
+function renderImmunizationRow(im){
+  const name = im.vaccineCode?.text || 'Immunization';
+  const date = im.occurrenceDateTime || '';
+  const status = im.status ? `<span class="tag">${im.status}</span>` : '';
+  return `<div><strong>${name}</strong> ${status}<div class="muted">${date}</div></div>`;
+}
+
+function renderLabRow(l){
+  const test = l.code?.text || 'Lab';
+  const val = l.valueQuantity ? `${l.valueQuantity.value} ${l.valueQuantity.unit || ''}` : (l.valueString || l.valueCodeableConcept?.text || '');
+  const date = l.effectiveDateTime || l.issued || '';
+  return `<tr><td>${test}</td><td>${val || '—'}</td><td>${date || '—'}</td></tr>`;
+}
+
+function renderVitalRow(v){
+  const name = v.code?.text || 'Vital';
+  const val = v.valueQuantity ? `${v.valueQuantity.value} ${v.valueQuantity.unit || ''}` : (v.valueString || '');
+  const date = v.effectiveDateTime || v.issued || '';
+  return `<tr><td>${name}</td><td>${val || '—'}</td><td>${date || '—'}</td></tr>`;
+}
+
+function formatName(p){
+  const nm = (p?.name && p.name[0]) || {};
+  const given = nm.given ? nm.given.join(' ') : '';
+  return [given, nm.family].filter(Boolean).join(' ') || 'Unnamed patient';
+}
+</script>

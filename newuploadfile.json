@@ -1,0 +1,17 @@
+{
+  "resourceType": "Bundle",
+  "type": "collection",
+  "entry": [
+    {
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-manual-1",
+        "status": "final",
+        "code": { "text": "Blood Pressure" },
+        "effectiveDateTime": "2024-12-15T10:00:00Z",
+        "valueString": "120/80",
+        "note": [{ "text": "Entered via single-resource upload" }]
+      }
+    }
+  ]
+}
